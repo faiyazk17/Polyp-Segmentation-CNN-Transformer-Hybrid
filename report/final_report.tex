@@ -1,0 +1,588 @@
+\documentclass[11pt, letterpaper]{article}
+\usepackage{amsmath, amssymb}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{geometry}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tcolorbox}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{parskip}
+\usepackage{float}
+\usepackage{placeins}
+\geometry{margin=1in}
+
+\definecolor{courseblue}{HTML}{002452}
+\definecolor{coursegold}{HTML}{FABD0F}
+\definecolor{coursered}{HTML}{B90E31}
+\definecolor{lightblue}{HTML}{E8EEF7}
+\definecolor{lightgold}{HTML}{FEF8E3}
+
+\hypersetup{colorlinks=true,linkcolor=courseblue,urlcolor=coursered}
+\tcbuselibrary{skins}
+\newtcolorbox{guidancebox}{enhanced,colback=lightblue,colframe=courseblue,
+  sharp corners,leftrule=4pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\textcolor{courseblue}{\textbf{CISC 473 --- Deep Learning | Fall 2026}}}
+\fancyhead[R]{\small\textcolor{courseblue}{Final Report}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\titleformat{\section}{\large\bfseries\color{courseblue}}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries\color{courseblue}}{}{0em}{}
+
+\begin{document}
+
+{\centering
+  {\Large\textbf{CISC 473: Deep Learning --- Final Report}}\\[0.5em]
+  {\large P11: Polyp Segmentation: CNN-Transformer Hybrid}\\[0.4em]
+  \textbf{Group Members:}\\
+  Patrik Anders Backman (Project Lead)\\
+  Sidhardh Varma Alluri (Research Lead)\\
+  Faiyaz Kazi (Engineering Lead)\\[0.3em]
+  \textbf{GitHub:} \url{https://github.com/faiyazk17/Polyp-Segmentation-CNN-Transformer-Hybrid}
+  \quad \textbf{Date:} \today\\[0.4em]
+  \rule{\linewidth}{0.4pt}
+}
+
+\begin{abstract}
+Automatic polyp segmentation supports colonoscopy screening, yet published
+scores are usually a single mean Dice per dataset. That average can hide
+weaker performance on small polyps. We reproduce PraNet [1], Polyp-PVT [2],
+and a compact EfficientNet-B0 U-Net [6,7] on the mixed TrainDataset
+(900 Kvasir [12] + 550 CVC-ClinicDB [13] images) over seeds $\{0,1,2\}$.
+Polyp size is the expert-mask foreground count. Images with area at most the
+train median $T{=}20{,}957$ are small and the rest are large. The same $T$ is
+used on every test set. On ETIS [14], every model shows a clear small-versus-large
+gap. Supervised U-Net reaches $0.555\pm0.010$ small Dice versus
+$0.806\pm0.012$ large. Polyp-PVT reaches $0.650\pm0.028$ versus
+$0.874\pm0.012$. In-domain small Dice on Kvasir and ClinicDB stays high, so the
+drop is the transfer to ETIS rather than an inability to segment small polyps.
+Holding the U-Net fixed, we ablate five training interventions aimed at that
+gap: small-polyp oversampling (C1), Mean Teacher on unlabeled CVC-ColonDB (C2)
+[8], MC Dropout filtering of uncertain teacher pixels (C3) [9,10], in-domain
+$50/50$ Mean Teacher, and $3\times$ small-image loss reweighting. The decision metric for each is ETIS small Dice. None of these experimental components clearly beats the supervised
+U-Net seed band ($0.541$--$0.566$). C1 is null-to-marginal
+($0.568\pm0.014$). C2 and in-domain Mean Teacher are negative. C3 recovers only
+partly from C2. Loss reweighting matches baseline. The contribution is a
+controlled negative result with this protocol, rebalancing and naive
+consistency do not close the ETIS small-polyp gap.
+\end{abstract}
+
+\section{Introduction}
+Colonoscopy screening reduces colorectal cancer risk by finding and removing
+polyps. Automatic segmentation can assist that process by outlining polyp
+pixels in each frame. Strong CNN and Transformer models such as PraNet [1] and
+Polyp-PVT [2] report high mean Dice on standard benchmarks. Those tables almost
+always give one average per dataset. Large, high-contrast polyps dominate that
+average. Small or low-contrast polyps can remain poorly segmented while the
+headline score still looks strong.
+
+Deep learning work on polyps has mostly attacked this difficulty through
+architecture. Reverse attention and uncertain-area context refine boundaries
+[1,4,11]. Shallow attention and multi-scale cascades try to keep small targets
+through downsampling [5,16]. Pyramid vision Transformers and CNN--Transformer
+hybrids add global context [2,3]. Semi-supervised consistency methods such as
+Mean Teacher [8] and uncertainty-aware variants [9,10,17] use unlabeled frames
+when masks are scarce. What these lines share is that success is still reported
+as a single mean Dice. They do not say whether small polyps on a hard unseen
+set such as ETIS are segmented as well as large ones.
+
+This project treats that missing split as the research question. We freeze a
+precise size rule (expert-mask area versus train median $T{=}20{,}957$),
+reproduce PraNet, Polyp-PVT, and an EfficientNet-B0 U-Net [6,7], and score
+all/small/large Dice on every test set. We then hold the U-Net architecture
+fixed and change only training: oversampling (C1), ColonDB Mean Teacher (C2),
+MC Dropout consistency filtering (C3), in-domain $50/50$ Mean Teacher, and
+small-image loss reweighting. Each arm is measured alone with ETIS small Dice
+over three seeds. The goal is to test whether those training levers close the
+gap, or whether a careful negative result is the honest outcome.
+
+In summary, our contributions are:
+\begin{itemize}[noitemsep]
+  \item We reproduce PraNet, Polyp-PVT, and EfficientNet-B0 U-Net with a frozen
+        small/large rule ($T{=}20{,}957$) and show a systematic ETIS
+        small-versus-large Dice gap (e.g., U-Net $0.555$ small vs.\ $0.806$
+        large), while in-domain small Dice remains high.
+  \item We ablate five U-Net training interventions one at a time (oversampling,
+        ColonDB Mean Teacher, MC Dropout filtering, in-domain Mean Teacher, loss
+        reweighting) under a shared protocol and a clear seed-band win rule.
+  \item We show that none of these arms clearly beats supervised U-Net on ETIS
+        small Dice, and we identify failure modes (OOD teacher noise, label
+        starvation, pixel-threshold confound) that point to domain
+        generalisation and capacity rather than sampling frequency alone.
+\end{itemize}
+
+\section{Related Work}
+\textbf{CNN encoder–decoders with attention-based refinement} Most polyp segmentation methods build on a CNN encoder–decoder and refine the prediction with attention over multi-level features. PraNet [1] aggregates high-level Res2Net features with a parallel partial decoder to form a global guidance map. It then uses reverse attention to mine boundary cues and relate them back to the predicted region. UACANet [4] builds on this idea. It derives foreground, background and uncertain area maps from each intermediate saliency map, noting that the uncertain area is closely related to the boundary, and uses all three to compute context attention. CaraNet [11] targets small medical objects directly, combining axial reverse attention with a channel-wise feature pyramid. SANet [16] also focuses on small polyps. It applies shallow attention to high-resolution low-level features so that small targets are not lost through repeated downsampling, and it adds a colour-exchange operation and an inference-time probability correction for foreground–background imbalance. MMCC-Net [5] integrates multi-scale, multi-path cascaded convolutions with dual attention modules, skip connections and a feature enhancer. In each of these methods, the difficulty posed by small or low-contrast polyps is addressed through architectural components. Our work instead holds a compact EfficientNet-B0 U-Net [6,7] fixed and changes only the training procedure. We do this so that any change in small-polyp performance can be attributed to training rather than architecture. PraNet is reproduced as an unmodified baseline.
+
+\textbf{Transformer-based and hybrid encoders} A second group locates the limitation in the convolutional encoder itself. TransFuse [3] observes that CNNs gain global context only by stacking layers and downsampling, which loses localised detail. It therefore runs a shallow CNN branch and a transformer branch in parallel and fuses their multi-level features through a BiFusion module. Polyp-PVT [2] replaces the CNN encoder with a pyramid vision transformer and adds three decoder modules. One collects semantic and location information from high-level features, one captures polyp information disguised in low-level features, and one extends high-level position information to the entire polyp area. Polyp-PVT names generalisation to multicentre data as a key challenge. We do not propose a new encoder or fusion scheme. Polyp-PVT is reproduced unmodified as the higher-capacity reference. We test whether training-level interventions on a compact CNN can address small polyps on an unseen dataset. Unlike the single per-dataset scores reported for PraNet and Polyp-PVT, we evaluate every model with size-stratified Dice.
+
+\textbf{Semi-supervised consistency learning} Mean Teacher [8] uses unlabelled data by enforcing consistency between a student and a teacher whose weights are an exponential moving average of the student's. UA-MT [10] applies this framework to 3D left atrium segmentation and estimates the teacher's uncertainty with Monte Carlo dropout [9]. Only voxels whose predictive entropy falls below a gradually ramped threshold contribute to the consistency loss, so the student learns from more reliable targets. ACL-Net [17] adopts the student–teacher architecture for polyp segmentation and refines pseudo-labels through affinity contrastive learning and cross-image affinity aggregation over a memory bank. It divides the 1,450-image training set into labelled and unlabelled portions. Our Mean Teacher arms follow [8,10] but differ in three respects. First, uncertainty filtering keeps the lowest-variance half of teacher pixels, a fixed quantile rather than a ramped entropy threshold. Second, the primary unlabelled pool is drawn from a separate dataset (CVC-ColonDB) while all labelled masks are retained. The in-domain 50/50 split, which matches the ACL-Net setting, serves as a follow-up. Third, no contrastive or pseudo-label refinement is added, so the effect of plain consistency regularisation is isolated.
+\section{Method}
+
+\subsection{Problem Formulation}
+Given a colonoscopy frame $x\in\mathcal{X}$, we learn
+$f_\theta:\mathcal{X}\to[0,1]^{H\times W}$ so that
+$\hat{y}=f_\theta(x)$ matches the expert mask $y\in\{0,1\}^{H\times W}$,
+scored by Dice ($\varepsilon{=}1$). Mean Dice can hide small-polyp failures, so
+we also report size-split Dice. Polyp area is the foreground pixel count in the
+expert mask, with train-median threshold $T{=}20{,}957$, an image is
+considered small if area $\le T$ and is considered large otherwise. The same $T$ is used
+on every test set. The decision metric for interventions is
+ETIS small Dice over seeds $\{0,1,2\}$.
+
+\subsection{Model Architecture}
+PraNet (Res2Net + reverse attention) and Polyp-PVT (pyramid vision Transformer)
+are reproduced as fixed baselines and are not modified. All interventions use
+the same controllable backbone of a U-Net with ImageNet-pretrained EfficientNet-B0
+($\approx 6.25$M parameters, with one Dropout module for MC Dropout), trained at
+$352\times352$. Predictions are resized to native mask resolution at
+evaluation. Figure~\ref{fig:arch} summarizes this backbone and the Mean Teacher
+branch used only in C2, C3, and the in-domain follow-up.
+
+\subsection{Training Objective}
+Labeled training uses the PraNet-style structure loss. With boundary weights
+$w=1+5|\mathrm{AvgPool}_{31}(G)-G|$,
+\begin{equation}
+  \mathcal{L}_{\mathrm{str}}
+  = \mathcal{L}_{\mathrm{wBCE}}(P,G,w)
+    + \mathcal{L}_{\mathrm{wIoU}}(P,G,w).
+  \label{eq:structure}
+\end{equation}
+All U-Net runs use AdamW optimizer (learning rate$\mathrm{}{=}10^{-4}$, weight decay$\mathrm{}{=}10^{-4}$),
+batch $16$, multi-scale $\{0.75,1.0,1.25\}$, clip $0.5$, and $50$ epochs.
+After each epoch we checkpoint by
+\begin{equation}
+  \tfrac{1}{2}\bigl(\mathrm{Dice}_{\mathrm{Kvasir}}
+  +\mathrm{Dice}_{\mathrm{ClinicDB}}\bigr)
+  \label{eq:indomain-mean}
+\end{equation}
+(in-domain test reuse. Noted as a limitation). Mean Teacher adds
+\begin{equation}
+  \mathcal{L}
+  = \mathcal{L}_{\mathrm{str}}
+    + \lambda(e)\,\mathcal{L}_{\mathrm{cons}},
+  \label{eq:loss}
+\end{equation}
+with $\lambda(e)$ scaling from $0$ to $\lambda_{\max}{=}0.1$ over five epochs.
+Hyperparameters and hardware are tabulated in Sec.~4.1.
+
+\subsection{Proposed Modification}
+The architecture remains fixed and we instead ablate training changes one at a
+time. C denotes component index going forward. Each component starts from the same supervised U-Net
+structure and alters only the specified factor.
+
+\paragraph{C1 - Oversampling:}
+Hypothesis: small polyps are under-sampled. Therefore, images with area $\le T$ get
+an updated sampler weight of $3.0$ (else $1.0$) via \texttt{WeightedRandomSampler}. The loss
+is unchanged $\mathcal{L}_{\mathrm{str}}$.
+
+\paragraph{C2 - Mean Teacher (CVC-ColonDB unlabeled):}
+Hypothesis: unlabeled frames improve robustness through consistency between student and teacher. The student
+$f_\theta$ is trained with gradients while the teacher $f_{\theta'}$ tracks EMA
+$\theta'\!\leftarrow\!\alpha\theta'+(1{-}\alpha)\theta$ ($\alpha{=}0.99$).
+Labeled loss uses all $1{,}450$ TrainDataset masks. The unlabeled pool consists of $380$
+CVC-ColonDB unused mask images. Weak flips $(x_s,x_t)$ yield
+$\mathcal{L}_{\mathrm{cons}}
+=\lVert\sigma(f_\theta(x_s))-\sigma(f_{\theta'}(x_t))\rVert_2^2$.
+ColonDB is now a seen domain for C2 and C3. ETIS is still preserved as the out-of-domain target.
+
+\paragraph{C3 - MC Dropout filter:}
+Hypothesis: uncertain teacher pixels should not drive consistency. C3 therefore keeps C2's full setup (student/teacher EMA
+($\alpha{=}0.99$), all $1{,}450$ labeled TrainDataset masks, $380$ ColonDB
+images as unlabeled, flip views, and the $\lambda(e)$ ramp) but changes
+only how $\mathcal{L}_{\mathrm{cons}}$ is computed. The teacher stays in
+training so Dropout is active and for each unlabeled teacher view we draw
+$T_{\mathrm{MC}}{=}10$ stochastic forwards, form per-pixel mean $\mu$ and
+variance $\sigma^2$ of the sigmoid maps, and mask the loss to the
+lowest-variance half of pixels (batch-wide quantile $q_{0.5}$). High-variance
+pixels are dropped from $\mathcal{L}_{\mathrm{cons}}$ and everything else coincides with
+C2 so any recovery can be attributed to uncertainty filtering alone.
+
+\paragraph{Follow-up A - In-domain Mean Teacher:}
+Hypothesis: [If C2 fails from ColonDB domain shift] C2's drop may be domain mismatch (ColonDB unlabeled vs
+Kvasir/ClinicDB labeled), and not a failure of Mean Teacher as a whole.
+Follow-up A therefore replaces C2's unlabeled source while keeping the
+Mean Teacher setup (EMA teacher ($\alpha{=}0.99$), flip-based consistency
+MSE, and the same $\lambda(e)$ ramp). For each seed we randomly partition
+TrainDataset $50/50$ ($\approx725$ labeled / $725$ unlabeled). The labeled half
+still uses masks under $\mathcal{L}_{\mathrm{str}}$ and the unlabeled half ignores
+masks and contributes only $\mathcal{L}_{\mathrm{cons}}$. ColonDB is not
+used in training and returns as a held-out test.
+
+\paragraph{Follow-up B - Loss reweighting:}
+Hypothesis: [if C1's sampler change fails], the issue may be
+how often small images appear versus how strongly they pull
+gradients. Follow-up B keeps C1's size rule ($T$) and factor ($3.0$) but updates the mini-batches so they are drawn uniformly (no
+\texttt{WeightedRandomSampler}), and each image gets a sample weight
+$s_i\in\{3.0,1.0\}$ inside the loss,
+$\mathcal{L}_{\mathrm{weighted}}
+=\frac{1}{B}\sum_{i=1}^{B}s_i\,\mathcal{L}_{\mathrm{str}}^{(i)}$.
+No teacher or unlabeled pool is used. This isolates loss-magnitude rebalancing
+from sampling rebalancing. We report both small and large Dice so any
+small/large trade-off under the $3\times$ weight is visible.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{figures/arch_unet_supervised.jpg}\\[0.6em]
+  \includegraphics[width=\linewidth]{figures/arch_unet_mt.jpg}
+  \caption{(A)~Supervised EfficientNet-B0 U-Net for baseline, C1, and loss
+  reweighting. (B)~Mean Teacher for C2 (ColonDB unlabeled), C3 (+ MC Dropout
+  variance filter), and in-domain $50/50$: one-way EMA ($\alpha{=}0.99$),
+  consistency MSE, $\lambda$ ramp $0\to0.1$ over five epochs.}
+  \label{fig:arch}
+\end{figure}
+\FloatBarrier
+
+\section{Experiments}
+\subsection{Experimental Setup}
+{\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Setting} & \textbf{Value} \\
+\midrule
+Train set & Mixed TrainDataset: 900 Kvasir + 550 CVC-ClinicDB ($1{,}450$ images) \\
+Test sets & CVC-300 (60), CVC-ClinicDB (62), Kvasir (100), CVC-ColonDB (380), ETIS (196) \\
+Size split & Small if polyp area $\le T=20{,}957$ px (train median), otherwise large \\
+ETIS splits & $n_{\mathrm{small}}=87$, $n_{\mathrm{large}}=109$ \\
+Metrics & Dice (all / small / large) with primary decision metric as ETIS small Dice \\
+U-Net optimizer & AdamW ($\mathrm{lr}=1\times10^{-4}$, weight decay $1\times10^{-4}$) \\
+Batch size & Batch $16$, input $352$, multi-scale $\{0.75,1.0,1.25\}$ \\
+Epochs & $50$, checkpoint by $(\mathrm{Dice}_{\mathrm{Kvasir}}+\mathrm{Dice}_{\mathrm{ClinicDB}})/2$ \\
+Seeds & $0$, $1$, $2$ (independent initializations, CuDNN deterministic) \\
+Hardware & NVIDIA RTX A5000 24\,GB \\
+\bottomrule
+\end{tabular}
+}
+
+PraNet and Polyp-PVT follow their public training setups for the reproduction
+tables. All experimental intervention components (C1,C2,C3 and follow-ups A and B) use the U-Net setup stated in the above table. Size-split metrics are computed with
+\texttt{eval/size\_split\_metrics.py} on the best in-domain checkpoint of each
+seed. For C2/C3, CVC-ColonDB is a seen unlabeled domain. For every other component, it
+remains held-out. We treat an intervention as a win only if its ETIS small
+Dice mean exceeds the supervised U-Net seed range of $0.541$--$0.566$ by a
+clear margin, and otherwise we report null or negative.
+
+\subsection{Main Results}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{Method} & \textbf{ETIS all} & \textbf{ETIS small} & \textbf{ETIS large} \\
+\midrule
+PraNet (reprod.) & $0.618\pm0.044$ & $0.417\pm0.049$ & $0.778\pm0.040$ \\
+Polyp-PVT (reprod.) & $\mathbf{0.774\pm0.011}$ & $\mathbf{0.650\pm0.028}$ & $\mathbf{0.874\pm0.012}$ \\
+U-Net (supervised) & $0.695\pm0.009$ & $0.555\pm0.010$ & $0.806\pm0.012$ \\
+U-Net + C1 oversample & $0.698\pm0.005$ & $0.568\pm0.014$ & $0.801\pm0.011$ \\
+\bottomrule
+\end{tabular}
+\caption{Main results on ETIS-LaribPolypDB (mixed-train checkpoints). Mean $\pm$
+std over seeds $\{0,1,2\}$. Bold = best in column. C1 is the only intervention
+within/above the U-Net seed range on small polyps. Full ablations are in
+Table~\ref{tab:ablation}.}
+\label{tab:main}
+\end{table}
+Table~\ref{tab:main} shows three splits of scores that are vital for the entirity of this study and paper. 
+First, every reproduced model has a large small-versus-large gap on ETIS.
+PraNet drops from $0.778$ large to $0.417$ small, Polyp-PVT drops from $0.874$ to
+$0.650$, and the U-Net drops from $0.806$ to $0.555$. Mean Dice alone would rank models as
+``strong'' while the small distinction exposes the clinically hard cases. Secondly,
+Polyp-PVT remains the strongest architecture on ETIS under our protocol. The
+U-Net sits between PraNet and Polyp-PVT and is therefore a useful
+ablation probe ( cheaper runs, same size-split metric). Third, C1 oversampling
+is the only intervention that moves ETIS small Dice above the supervised U-Net
+mean ($0.568$ vs.\ $0.555$), but the gain is within seed noise of the baseline
+band ($0.541$--$0.566$ across seeds), so we do not claim a statistically
+meaningful win.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{Method} & \textbf{Kvasir small} $\uparrow$ & \textbf{ClinicDB small} $\uparrow$ & \textbf{ETIS small} $\uparrow$ \\
+\midrule
+PraNet & $0.837\pm0.027$ & $0.907\pm0.013$ & $0.417\pm0.049$ \\
+Polyp-PVT & $\mathbf{0.902\pm0.003}$ & $\mathbf{0.935\pm0.001}$ & $\mathbf{0.650\pm0.028}$ \\
+U-Net & $0.869\pm0.005$ & $0.919\pm0.001$ & $0.555\pm0.010$ \\
+\bottomrule
+\end{tabular}
+\caption{Cross-domain small-polyp Dice (mixed-train, 3 seeds). In-domain small
+scores are high. The drop is concentrated on ETIS.}
+\label{tab:cross-domain}
+\end{table}
+
+Table~\ref{tab:cross-domain} answers the cross-dataset question directly:
+in-domain small Dice is already strong (U-Net $0.869$ on Kvasir, $0.919$ on
+ClinicDB), so the project is not failing because models cannot segment small
+polyps at all. The failure is transfer to ETIS. Kvasir-only training
+(900 images, no ClinicDB) makes ETIS small worse still (Polyp-PVT
+$0.634\pm0.022$, PraNet $0.403\pm0.002$, U-Net $0.499\pm0.038$), so the gap is
+not an artifact of the mixed TrainDataset alone.
+
+\subsection{Ablation Study}
+
+\begin{guidancebox}
+\textbf{Guidance.} Ablate each component of your proposed method individually.
+Start from the full model and remove one thing at a time, or start from the
+baseline and add one thing at a time. Each ablation should have a clear
+hypothesis and result.
+\end{guidancebox}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{llccc}
+\toprule
+\textbf{Configuration} & \textbf{Change vs.\ U-Net} & \textbf{All} $\uparrow$ & \textbf{Small} $\uparrow$ & \textbf{Large} $\uparrow$ \\
+\midrule
+U-Net supervised & --- & $0.695\pm0.009$ & $0.555\pm0.010$ & $0.806\pm0.012$ \\
+C1 oversample $3{:}1$ & sampler weights & $0.698\pm0.005$ & $0.568\pm0.014$ & $0.801\pm0.011$ \\
+C2 MT (ColonDB unlabeled) & EMA consistency & $0.666\pm0.012$ & $0.528\pm0.016$ & $0.776\pm0.009$ \\
+C3 MT + MC Dropout filter & + variance mask & $0.673\pm0.013$ & $0.536\pm0.019$ & $0.782\pm0.011$ \\
+In-domain MT $50/50$ & same-domain unlabeled & $0.627\pm0.046$ & $0.461\pm0.061$ & $0.759\pm0.040$ \\
+Loss reweight $\times3$ & per-image loss weight & $0.686\pm0.013$ & $0.554\pm0.018$ & $0.791\pm0.011$ \\
+\bottomrule
+\end{tabular}
+\caption{U-Net ablations on ETIS-LaribPolypDB. Mean $\pm$ std over 3 seeds.
+Each row changes only the named factor relative to supervised U-Net.}
+\label{tab:ablation}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\linewidth]{figures/ablation_etis_small.png}
+  \caption{ETIS small Dice for all U-Net arms (mean $\pm$ std, 3 seeds). Shaded
+  band is the supervised U-Net seed range. Only C1 sits slightly above the
+  baseline mean. C2/C3 and in-domain MT fall below it.}
+  \label{fig:ablation-bars}
+\end{figure}
+
+[ANALYSIS: What does Table~\ref{tab:ablation} show about which components
+contribute most? Are the contributions additive? Independent?]
+
+Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation-bars} show that none of the
+planned levers clearly beats supervised U-Net on ETIS small polyps.
+
+\paragraph{C1 - Oversampling:}
+Small Dice rises to $0.568\pm0.014$ while large Dice stays near baseline
+($0.801$ vs.\ $0.806$). The small gain overlaps the baseline seed band, so C1
+is a null-to-marginal result: rebalancing frequency alone does not close
+the ETIS gap. Large Dice does not collapse, so the feared small/large trade-off
+is mild here.
+
+\paragraph{C2 - Mean Teacher on ColonDB:}
+Small Dice falls to $0.528\pm0.016$ and all/large also drop. Consistency against
+an OOD unlabeled pool appears to inject harmful teacher noise rather than useful
+regularisation. ColonDB is also no longer a clean unseen test for these runs.
+
+\paragraph{C3 - MC Dropout filter:}
+Filtering high-variance teacher pixels recovers slightly from C2
+($0.536\pm0.019$) but remains below the supervised baseline. Uncertainty masking
+mitigates some damage. It does not reverse the negative Mean Teacher effect.
+
+\paragraph{In-domain Mean Teacher:}
+Splitting TrainDataset $50/50$ to remove ColonDB domain shift makes results
+worse and less stable ($0.461\pm0.061$). Discarding half the labels outweighs
+any same-domain consistency benefit under our setup.
+
+\paragraph{Loss reweighting:}
+Uniform sampling with $3\times$ small-image loss weights yields
+$0.554\pm0.018$---essentially identical to baseline. Changing gradient magnitude
+without changing architecture or features is not enough.
+
+Taken together, the ablations are independent negative or null results: the
+components do not compound into a winning pipeline, and the bottleneck is
+unlikely to be ``not enough small examples'' or ``not enough consistency'' alone.
+
+\subsection{Qualitative Analysis}
+
+[INSERT FIGURE(S) SHOWING REPRESENTATIVE PREDICTIONS. For image tasks: a grid
+of input/output/ground-truth comparisons. For text tasks: example outputs.
+For classification: a confusion matrix or t-SNE plot.]
+
+Figure~\ref{fig:qual} shows one curated ETIS small frame
+(\texttt{101.png}, $18{,}213$~px) and one large frame
+(\texttt{35.png}, $52{,}045$~px). Green = expert outline. Red = prediction.
+On the small case, PraNet under-segments (Dice $0.445$), supervised U-Net
+fragments into false-positive islands ($0.463$), and Polyp-PVT over-extends
+along the fold ($0.505$). U-Net+C1 recovers this particular frame well
+($0.784$), but that single-image gain must be read against Table~\ref{tab:ablation}:
+C1's three-seed ETIS-small mean remains inside the baseline seed band. On the
+large case, Polyp-PVT is near-perfect ($0.921$) and both U-Net variants are
+strong ($\approx0.85$), matching the quantitative small/large gap.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/qual_etis_grid.png}
+  \caption{ETIS qualitative grid. Top: small polyp (\texttt{101.png}).
+  Bottom: large polyp (\texttt{35.png}). Columns: frame with expert outline
+  (green), then Polyp-PVT, PraNet, supervised U-Net, and U-Net+C1 oversample
+  (red = prediction). Per-panel Dice is shown under each prediction.}
+  \label{fig:qual}
+\end{figure}
+
+\subsection{Failure Analysis}
+\paragraph{Failure type 1: Domain-shifted small polyps (ETIS)}
+Small polyps on ETIS are systematically harder than in-domain Kvasir/ClinicDB
+cases across all architectures. Likely causes: different imaging appearance,
+resolution mix under a pixel-area threshold, and limited small-polyp diversity
+in TrainDataset. Mitigation: stronger domain generalisation (style
+augmentation, feature alignment) or a higher-capacity encoder already shown to
+help (Polyp-PVT), rather than sampler/loss reweighting alone.
+
+\paragraph{Failure type 2: OOD teacher noise under Mean Teacher}
+C2/C3 use ColonDB as unlabeled data. Consistency then pulls the student toward
+teacher predictions on a different domain. MC Dropout filtering only partially
+undoes the damage. Mitigation: restrict unlabeled data to in-domain frames
+without discarding half the labels (e.g., video frames co-occurring with
+labeled stills), or use confidence-aware SSL with a frozen strong teacher.
+
+\paragraph{Failure type 3: Label starvation vs.\ consistency}
+In-domain MT at $50\%$ labels collapses small Dice and increases seed variance.
+The failure mode is optimisation under too little supervised signal, not merely
+``wrong unlabeled domain.'' Mitigation: keep full labeled TrainDataset and add
+truly extra unlabeled frames. Do not convert labeled masks into pseudo-label
+targets when the labeled pool is already small.
+
+\paragraph{Failure type 4 (metric confound): Absolute pixel threshold}
+$T=20{,}957$ mixes true physical size with image resolution. Some ``small''
+bins may be large polyps in low-resolution frames. Mitigation: also report a
+share-of-image area cut (e.g., polyp pixels / $HW$) in follow-up work so the
+size claim is resolution-invariant.
+
+\section{Discussion}
+The first research claim is confirmed: a single mean Dice overstates readiness on
+ETIS. Across PraNet [1], Polyp-PVT [2], and our U-Net [6,7], large-polyp Dice is
+consistently higher than small-polyp Dice, while in-domain small Dice on Kvasir
+and ClinicDB remains high (Table~\ref{tab:cross-domain}). That split is absent
+from the published tables of the methods we reproduce, which report one mean per
+dataset.
+
+The second claim is that training interventions on a fixed U-Net can close the
+ETIS small gap. This is evidently not supported under our protocol. C1 oversampling and
+loss reweighting are null relative to the supervised seed band. Mean Teacher on
+ColonDB [8] is negative. MC Dropout filtering [9,10] only partially undoes that
+damage. In-domain $50/50$ Mean Teacher is worse still. These outcomes align
+with known SSL failure modes: consistency can amplify teacher error under domain
+shift, and discarding labels to manufacture unlabeled data is a poor trade when
+the labeled pool is already small. Relative to architecture-first polyp work
+[1,2,11,16] and stronger SSL designs that refine pseudo-labels more carefully
+[17,19], our negative ablations indicate that the ETIS small-polyp bottleneck is
+closer to representation and domain generalisation than to sampling frequency or
+na\"ive consistency.
+
+With more time we would (i)~keep all labeled masks and add truly extra unlabeled
+video frames, (ii)~report a share-of-image size cut beside the pixel threshold,
+and (iii)~test whether the same size-split gap shrinks under a stronger     encoder
+(Polyp-PVT) with the same C1/C3 recipes---a comparison we deferred because U-Net
+interventions did not clear the seed-band win rule.
+
+\subsection{Limitations}
+\begin{itemize}[noitemsep]
+  \item Checkpointing reuses Kvasir and ClinicDB test Dice for model selection
+        (Eq.~\eqref{eq:indomain-mean}). This is not a disjoint validation split.
+  \item Interventions were ablated on EfficientNet-B0 U-Net only ($\approx6.25$M
+        params), not on PraNet or Polyp-PVT.
+  \item Absolute pixel threshold $T{=}20{,}957$ confounds physical size with
+        image resolution.
+  \item Mean Teacher used weak flips only. Stronger augmentation or
+        confidence-based SSL [19] was not swept.
+  \item Primary decision metric is Dice. IoU / weighted $F_\beta$ were logged in
+        early reproductions but are not the intervention selection criterion.
+\end{itemize}
+
+\section{Conclusion}
+
+[CONCISE SUMMARY: what you set out to do, what you found, and one concrete
+future direction for follow-up work.]
+
+We reproduced PraNet, Polyp-PVT, and a compact U-Net, showed a systematic
+small-versus-large Dice gap on ETIS, and ran controlled U-Net ablations
+(oversampling, ColonDB Mean Teacher, MC Dropout filtering, in-domain Mean
+Teacher, loss reweighting). None clearly beat the supervised U-Net seed band on
+ETIS small polyps. The contribution is a rigorous negative result in that
+rebalancing and na\"ive consistency are insufficient. Future work should target
+domain generalisation and higher-capacity encoders while keeping full
+supervision.
+
+\section{AI Tool Disclosure}
+Cursor was used in helping debug training and evaluation scripts as well as generate report figures (architecture schematic, ablation bars, qualitative grid). All experimental numbers were computed from our runs and cross-checked against \texttt{eval/*.csv}. Hypotheses, protocol choices, and interpretation of results are our own.
+
+\section{Contribution Declaration}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{Member} & \textbf{Contributions} & \textbf{\%} \\
+\midrule
+Sidhardh Varma Alluri & Literature review, report writing & 33.33\% \\
+Faiyaz Kazi & Model implementation, experiments & 33.33\% \\
+Patrik Anders Backman & Data pipeline, evaluation code, README & 33.33\% \\
+\bottomrule
+\end{tabular}
+\caption{Contribution declaration.}
+\label{tab:contrib}
+\end{table}
+
+\section{References}
+
+\begin{enumerate}[label={[\arabic*]},leftmargin=*]
+  \item Fan, D.-P., Ji, G.-P., Zhou, T., Chen, G., Fu, H., Shen, J., and Shao, L. (2020). ``PraNet: Parallel Reverse Attention Network for Polyp Segmentation.'' MICCAI. \url{https://arxiv.org/abs/2006.11392}.
+  \item Dong, B., Wang, W., Fan, D.-P., Li, J., Fu, H., and Shao, L. (2021). ``Polyp-PVT: Polyp Segmentation with Pyramid Vision Transformers.'' \url{https://arxiv.org/abs/2108.06932}.
+  \item Zhang, Y., Liu, H., and Hu, Q. (2021). ``TransFuse: Fusing Transformers and CNNs for Medical Image Segmentation.'' MICCAI. \url{https://arxiv.org/abs/2102.08005}.
+  \item Kim, T., Lee, H., and Kim, D. (2021). ``UACANet: Uncertainty Augmented Context Attention for Polyp Segmentation.'' ACM Multimedia. \url{https://arxiv.org/abs/2107.02368}.
+  \item Manan, M. A., Jinchao, F., Yaqub, M., Ahmed, S., Imran, S. M. A., Chuhan, I. S., and Khan, H. A. (2024). ``Multi-scale and Multi-path Cascaded Convolutional Network for Semantic Segmentation of Colorectal Polyps.'' Alexandria Engineering Journal. \url{https://arxiv.org/abs/2412.02443}.
+  \item Ronneberger, O., Fischer, P., and Brox, T. (2015). ``U-Net: Convolutional Networks for Biomedical Image Segmentation.'' MICCAI. \url{https://arxiv.org/abs/1505.04597}.
+  \item Tan, M. and Le, Q. V. (2019). ``EfficientNet: Rethinking Model Scaling for Convolutional Neural Networks.'' ICML. \url{https://arxiv.org/abs/1905.11946}.
+  \item Tarvainen, A. and Valpola, H. (2017). ``Mean Teachers Are Better Role Models: Weight-Averaged Consistency Targets Improve Semi-Supervised Deep Learning Results.'' NeurIPS. \url{https://arxiv.org/abs/1703.01780}.
+  \item Gal, Y. and Ghahramani, Z. (2016). ``Dropout as a Bayesian Approximation: Representing Model Uncertainty in Deep Learning.'' ICML. \url{https://arxiv.org/abs/1506.02142}.
+  \item Yu, L., Wang, S., Li, X., Fu, C.-W., and Heng, P.-A. (2019). ``Uncertainty-Aware Self-Ensembling Model for Semi-Supervised 3D Left Atrium Segmentation.'' MICCAI. \url{https://arxiv.org/abs/1907.07034}.
+  \item Lou, A., Guan, S., Ko, H., and Loew, M. H. (2022). ``CaraNet: Context Axial Reverse Attention Network for Segmentation of Small Medical Objects.'' \url{https://arxiv.org/abs/2108.07335}.
+  \item Jha, D., Smedsrud, P. H., Riegler, M. A., Halvorsen, P., de Lange, T., Johansen, D., and Johansen, H. D. (2020). ``Kvasir-SEG: A Segmented Polyp Dataset.'' MMM. \url{https://arxiv.org/abs/1911.07069}.
+  \item Bernal, J., S\'anchez, F. J., Fern\'andez-Esparrach, G., Gil, D., Rodr\'iguez, C., and Vilari\~no, F. (2015). ``WM-DOVA Maps for Accurate Polyp Highlighting in Colonoscopy: Validation vs. Saliency Maps from Physicians.'' Computerized Medical Imaging and Graphics. \url{https://doi.org/10.1016/j.compmedimag.2015.02.007}.
+  \item Silva, J., Histace, A., Romain, O., Dray, X., and Granado, B. (2014). ``Toward Embedded Detection of Polyps in WCE Images for Early Diagnosis of Colorectal Cancer.'' International Journal of Computer Assisted Radiology and Surgery. \url{https://doi.org/10.1007/s11548-013-0926-3}.
+  \item V\'azquez, D., Bernal, J., S\'anchez, F. J., Fern\'andez-Esparrach, G., L\'opez, A. M., Romero, A., Drozdzal, M., and Courville, A. (2017). ``A Benchmark for Endoluminal Scene Segmentation of Colonoscopy Images.'' Journal of Healthcare Engineering. \url{https://doi.org/10.1155/2017/4037190}.
+  \item Wei, J., Hu, Y., Zhang, R., Li, Z., Zhou, S. K., and Cui, S. (2021). ``Shallow Attention Network for Polyp Segmentation.'' MICCAI. \url{https://arxiv.org/abs/2108.00882}.
+  \item Wu, H., Xie, W., Lin, J., and Guo, X. (2023). ``ACL-Net: Semi-supervised Polyp Segmentation via Affinity Contrastive Learning.'' AAAI. \url{https://doi.org/10.1609/aaai.v37i3.25382}.
+  \item Milletari, F., Navab, N., and Ahmadi, S.-A. (2016). ``V-Net: Fully Convolutional Neural Networks for Volumetric Medical Image Segmentation.'' 3DV. \url{https://arxiv.org/abs/1606.04797}.
+  \item Sohn, K., Berthelot, D., Li, C.-L., Zhang, Z., Carlini, N., Cubuk, E. D., Kurakin, A., Zhang, H., and Raffel, C. (2020). ``FixMatch: Simplifying Semi-Supervised Learning with Consistency and Confidence.'' NeurIPS. \url{https://arxiv.org/abs/2001.07685}.
+  \item Isensee, F., Jaeger, P. F., Kohl, S. A. A., Petersen, J., and Maier-Hein, K. H. (2021). ``nnU-Net: A Self-Configuring Method for Deep Learning-Based Biomedical Image Segmentation.'' Nature Methods. \url{https://doi.org/10.1038/s41592-020-01008-z}.
+\end{enumerate}
+
+\appendix
+
+\section{Appendix: Additional Results}
+
+\begin{guidancebox}
+\textbf{Guidance.} Place supplementary tables, figures, and extended ablations
+here. The appendix does not count toward the 6--8 page main body limit.
+\end{guidancebox}
+
+[ADDITIONAL RESULTS, EXTENDED ABLATIONS, IMPLEMENTATION DETAILS.]
+
+\section{Appendix: Reproducibility Checklist}
+
+Confirm each item before submission:
+
+\begin{itemize}[noitemsep]
+  \item[$\square$] \texttt{README.md} explains how to reproduce all main results with one command.
+  \item[$\square$] \texttt{requirements.txt} or \texttt{environment.yml} lists all dependencies with versions.
+  \item[$\square$] All random seeds are fixed and documented.
+  \item[$\square$] All results are mean $\pm$ std over $\geq$3 independent runs.
+  \item[$\square$] GitHub repository is public and the link is in the report header.
+  \item[$\square$] No hard-coded absolute paths in any script.
+  \item[$\square$] All datasets are downloaded programmatically or clearly documented.
+  \item[$\square$] Model checkpoints or inference instructions are included (if model is too large, document how to retrain from scratch).
+\end{itemize}
+
+\end{document}

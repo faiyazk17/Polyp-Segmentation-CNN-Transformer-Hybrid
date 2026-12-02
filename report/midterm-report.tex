@@ -1,0 +1,276 @@
+\documentclass[11pt, letterpaper]{article}
+\usepackage{amsmath, amssymb}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{geometry}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tcolorbox}
+\usepackage{graphicx}
+\usepackage{parskip}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{longtable}
+\geometry{margin=1in}
+
+\definecolor{courseblue}{HTML}{002452}
+\definecolor{coursegold}{HTML}{FABD0F}
+\definecolor{coursered}{HTML}{B90E31}
+\definecolor{lightblue}{HTML}{E8EEF7}
+\definecolor{lightgold}{HTML}{FEF8E3}
+
+\hypersetup{colorlinks=true,linkcolor=courseblue,urlcolor=coursered}
+\tcbuselibrary{skins}
+\newtcolorbox{guidancebox}{enhanced,colback=lightblue,colframe=courseblue,
+  sharp corners,leftrule=4pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+\newtcolorbox{notebox}{enhanced,colback=lightgold,colframe=coursegold,
+  sharp corners,leftrule=4pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\textcolor{courseblue}{\textbf{CISC 473 --- Deep Learning | Fall 2026}}}
+\fancyhead[R]{\small\textcolor{courseblue}{Midterm Report}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\titleformat{\section}{\large\bfseries\color{courseblue}}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries\color{courseblue}}{}{0em}{}
+
+\begin{document}
+
+{\centering
+  {\Large\textbf{CISC 473: Deep Learning --- Midterm Report}}\\[0.5em]
+  {\large\textit{P11: Polyp Segmentation: CNN-Transformer Hybrid}}\\[0.4em]
+  \textbf{Group Members:}\\
+  Patrik Anders Backman 20628740 (Project Lead) \quad \\
+  Sidhardh Varma Alluri 20352449 (Research Lead) \quad \\
+  Faiyaz Kazi 20345995 (Engineering Lead)\\[0.3em]
+  \textbf{GitHub:} \url{https://github.com/faiyazk17/Polyp-Segmentation-CNN-Transformer-Hybrid} \quad \textbf{Date:} \today\\[0.4em]
+  \rule{\linewidth}{0.4pt}
+}
+
+\section{Abstract}
+Automatic polyp segmentation assists colonoscopy screening, where early polyp removal lowers colorectal cancer risk. Yet models such as PraNet and Polyp-PVT are typically judged by a single mean Dice score, which may hide weaker performance on small, hidden polyps. This project reproduced PraNet, Polyp-PVT, and an EfficientNet-B0 U-Net on 900 Kvasir and 550 CVC-ClinicDB images over three seeds. On the in-domain test sets, the reproductions matched published results within about one point. Polyp size was defined as the expert mask’s foreground pixel count, and images were split at the training-set median of 20,957 pixels. On ETIS, every model scored markedly lower on small polyps. PraNet’s 0.618 mean Dice averages 0.417 on small and 0.778 on large polyps, and Polyp-PVT reaches 0.650 versus 0.874. The gap persisted under Kvasir-only training but was absent on CVC-ColonDB for PraNet and the U-Net. In a single-seed trial, small-mask oversampling raised the U-Net’s small-polyp ETIS Dice from 0.558 to 0.587. Large-polyp Dice fell from 0.823 to 0.795, and overall Dice held near 0.70. Next steps are to confirm oversampling on further seeds and on Polyp-PVT. Mean-teacher training on unlabeled CVC-ColonDB frames and Monte Carlo Dropout filtering will then each be evaluated on their own.
+
+\section{Introduction and Problem Statement}
+Automatic polyp segmentation models are used in medical settings to assist in the outlining of polyps in colonoscopy frames. Finding and removing polyps is how early screening can lower the risk of, and prevent altogether, colorectal cancer. These tools are meant to act as a second eye, cutting technician effort and costs. Although a number of fully supervised models have been proposed for this purpose, such as PraNet and Polyp-PVT, the metrics used to determine the success of such models ignore important contextual differences in polyps. Commonly highlighted metrics like mean Dice and IoU (Intersection over Union) are often reported as a single, general average, failing to acknowledge that smaller, hidden polyps are harder to segment than large and more distinct polyps, which can inflate that single average. This gap between easily recognizable polyps and more hidden ones can make the models seem more accurate than they actually are.
+
+Since the initial proposal, two ambiguous flaws of the initial plan have been corrected. Firstly, "small" and "large" polyp sizes are no longer left as a visual judgment, and instead, for each image, the polyp size is quantified as the number of foreground pixels in the expert mask. The threshold is the median of that area on the mixed training set, which is 20,957 pixels. An image is treated as "small" when its polyp area is at most this value, and large otherwise, and the same threshold is used on every test set. Secondly, the proposed training changes are no longer treated as one combined pipeline. Oversampling of small-mask images, mean-teacher training on unlabeled frames, and Monte Carlo Dropout filtering of unsure teacher pixels each address a different failure, so each will be measured on its own before they are combined. The unlabeled frames for the mean-teacher stage will be CVC-ColonDB images, and their masks will not be used as training labels.
+
+The research question we are now testing is same as the hypothesis from the proposal: mean Dice overstates readiness, and smaller-polyp Dice will be distinctly lower than larger-polyp Dice for PraNet, Polyp-PVT, and the U-Net. The question is then whether targeting rare small polyps in training, beginning with oversampling of small-mask images, can raise that smaller-polyp Dice on the same architectures, even if the overall Dice does not significantly change.
+
+\section{Related Work (Updated)}
+The project proposal surveyed five fully supervised approaches to polyp segmentation, and together they share the common premise that segmentation improves through architectural redesign, with each gain shown by a single mean Dice per dataset. PraNet [1] and UACANet [4] refine how the network relates a polyp’s coarse region to its boundary. Polyp-PVT [2] and TransFuse [3] introduce transformer encoders to capture global context, and MMCC-Net [5] shows that a compact convolutional design can remain competitive. Two of these works touch directly on the problem this project addresses. MMCC-Net is built so that small polyps are not lost in pooling, and UACANet identifies an uncertain zone along polyp contours. However, neither reports whether smaller polyps are segmented as well as larger ones. Strong unseen-set scores, such as UACANet’s 0.766 and MMCC-Net’s 80.38 on ETIS, therefore leave open whether the average conceals a weaker subgroup of small, hidden polyps. This project treats that gap as the problem itself. PraNet, Polyp-PVT, and a compact U-Net in the spirit of MMCC-Net are kept as released, with TransFuse as a reference hybrid. Any change in performance can then be traced to evaluation and training rather than to architecture. Each model is scored separately on small and large polyps to test whether the single mean overstates readiness. The training changes target small polyps directly through oversampling of small-mask images and mean-teacher training on unlabeled frames. They also include Monte Carlo Dropout filtering of unsure teacher pixels, a step motivated by UACANet’s uncertain zone. 
+
+Wei et al. proposed Shallow Attention Network (SANet) [16] for polyp segmentation to more reliably capture small polyps. Because available datasets for polyps are limited, downsampling remains an issue especially in the detection of smaller polyps. SANet combines several methods to reduce the impact of downsampling imbalanced pixels. The first method, color exchange, is applied during training by transferring the colors of a random image's colors to the image being evaluated. Color exchange reduces color bias, instead shifting importance to shapes and structures. The Shallow Attention Module is then used to filter out background noise accrued from repeated downsampling, giving more attention to shallow features that have higher resolution. To further accommodate the imbalance of foreground and background pixels, a probability correction strategy is finally applied by normalizing the logit of positive samples. SANet was tested on five polyp segmentation datasets, showing superior performance to other state-of-the-art models. SANet demonstrates that several methods can be used to decrease the impact of downsampling, especially in the case of small polyps. 
+
+Affinity Contrastive Learning Network (ACL-Net) [17] was proposed by Wu et al. for semi-supervised polyp segmentation to improve segmentation accuracy while making better use of limited labeled data. Polyp segmentation is challenging due to variations in polyp size, shape, color, and texture. Low contrast and blurred boundaries between polyps and surrounding tissues have also shown to be a challenge. ACL-Net addresses these challenges through the use of affinity contrastive learning in student and teacher networks, which progressively refines pseudo-labels to improve segmentation. The network first aligns affinity maps between the two branches to better capture relationships between image features. This improves representation of global localization and enhances shape information as well as local texture and boundary details. Feature relationships are further improved by a Cross-Image Affinity Aggregation (CAA) module, which exploits contextual information across different images and uses a memory bank to establish global affinity context. These affinity relationships iteratively refine pseudo-labels through the interaction of contrastive learning and consistency learning. ACL-Net was evaluated on five polyp segmentation datasets, demonstrating effectiveness when compared with existing methods. ACL-Net demonstrates that affinity-based learning and cross-image context aggregation can improve semi-supervised polyp segmentation, particularly when labeled training data are limited. 
+
+{\footnotesize
+\begin{longtable}{llp{3.6cm}p{4.2cm}}
+\toprule
+\textbf{Method} & \textbf{Year} & \textbf{Key idea} & \textbf{Relation to our work} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Method} & \textbf{Year} & \textbf{Key idea} & \textbf{Relation to our work} \\
+\midrule
+\endhead
+PraNet [1] & 2020 & Parallel partial decoder and reverse attention, relating the coarse polyp area to its boundary. & Reproduced in full supervision, then scored as smaller-polyp Dice against larger-polyp Dice rather than one mean. \\
+Polyp-PVT [2] & 2021 & Pyramid vision transformer encoder, with cascaded fusion, camouflage identification, and similarity aggregation. & The transformer baseline reproduced on the same splits. Its published score is still one mean Dice per dataset. \\
+TransFuse [3] & 2021 & A CNN lane and a transformer lane in parallel, fused by a BiFusion module. & Included as another CNN--transformer hybrid. The runs we train are PraNet, Polyp-PVT, and the U-Net. \\
+UACANet [4] & 2021 & Foreground, background, and uncertain pixels near 0.5, which tend to lie on the polyp contour. & That uncertain zone is the reason unsure teacher pixels are left uncopied. We use Monte Carlo Dropout, and that step is measured on its own. \\
+MMCC-Net [5] & 2024 & Multi-scale convolutions so smaller polyps are not lost in pooling, at about 1.4M parameters. & A compact CNN can remain competitive. Our compact model is the U-Net with an EfficientNet-B0 encoder, under 20M parameters. \\
+UA-MT [10] & 2019 & Mean teacher with an uncertainty gate, so the student copies only the teacher's confident pixels. & The pattern we follow on CVC-ColonDB frames, whose masks are not used as labels [8, 9]. That step is measured on its own. It was shown on the left atrium, with no smaller-versus-larger polyp split. \\
+CaraNet [11] & 2022 & Axial reverse attention aimed at small medical objects. & They change the network in order to catch small objects. We keep PraNet, Polyp-PVT, and the U-Net fixed, and we change the training and the score. \\
+SANet [16] & 2021 & Repeated downsampling washes out smaller polyps, so shallow features are used to keep them. & New since the proposal. They redesign the network for that failure. We test whether the published mean already hides it. \\
+ACL-Net [17] & 2023 & A student and a teacher refine polyp pseudo-labels with affinity maps, on the same five datasets. & New since the proposal. They also train a teacher on unlabeled frames. We ablate oversampling, mean teacher, and Monte Carlo Dropout separately, and we report smaller-polyp Dice. \\
+\bottomrule
+\end{longtable}
+}
+
+
+\section{Methodology}
+\subsection{Model Architecture}
+We trained two published models, PraNet and Polyp-PVT, with their architectures as released, and a standard U-Net with an EfficientNet-B0 encoder as a lightweight baseline, using our own training script. PraNet uses a Res2Net-50 encoder, initialized from ImageNet weights, a parallel partial decoder, and reverse-attention modules that relate the coarse polyp area to its boundary. The encoder weights are the public checkpoint. Polyp-PVT uses a PVTv2-B2 encoder, also initialized from its public ImageNet checkpoint, with the cascaded fusion module, the camouflage identification module, and the similarity aggregation module left as in the release. The lightweight baseline is a U-Net with sub-20 million parameters whose encoder is EfficientNet-B0 with ImageNet weights. No layer was added to any of the three models.
+
+\subsection{Training Setup}
+
+All three models use the structure loss from PraNet. A wide average pool over the expert mask raises the weight on boundary pixels,
+\[
+w = 1 + 5 \left| \mathrm{AvgPool}_{31}(G) - G \right|,
+\]
+and the loss is the sum of a weighted binary cross-entropy and a weighted IoU. PraNet applies this loss to each of its four side outputs. Polyp-PVT applies it to both of its outputs while the U-Net has a single output. The same loss is used for every run, so a later change in small-polyp Dice can be traced to the data rather than to a different objective.
+
+Images are resized to \(352 \times 352\) and normalized with the ImageNet mean and standard deviation. There is no flip or rotation. Each batch is also forwarded at scales \(0.75\), \(1\), and \(1.25\), with the spatial size rounded to a multiple of 32, and the loss is taken at each scale. Gradients are clipped at \(0.5\). The learning rate is \(1 \times 10^{-4}\) and does not drop during these runs, because the scheduled drop in the PraNet and Polyp-PVT code sits past the epochs we train. Seeds are \(0\), \(1\), and \(2\), set in Python, NumPy, and PyTorch, with cuDNN in deterministic mode.
+
+The official PraNet and Polyp-PVT loops run epochs \(1\) through \(N-1\) when the epoch flag is \(N\). PraNet is therefore trained for 19 epochs under the flag \(20\), and we report the snapshot saved at epoch 19. Polyp-PVT is trained for 99 epochs under the flag \(100\). The U-Net loop runs the full 50 epochs. For Polyp-PVT and the U-Net, the checkpoint we keep is the epoch with the highest mean Dice on the held-out Kvasir and CVC-ClinicDB images. The released Polyp-PVT script expects a \texttt{TestDataset/test} folder that is not in this data release, so that in-domain mean replaces it. Those two sets therefore take part in checkpoint selection as well as in the reported in-domain score. PraNet has no such selection with epoch 19 being the last epoch.
+
+\begin{center}
+\footnotesize
+\begin{tabular}{lccc}
+\toprule
+\textbf{Hyperparameter} & \textbf{PraNet} & \textbf{Polyp-PVT} & \textbf{U-Net} \\
+\midrule
+Optimiser & Adam & AdamW & AdamW \\
+Weight decay & 0 & \(1\times10^{-4}\) & \(1\times10^{-4}\) \\
+Learning rate & \(1\times10^{-4}\) & \(1\times10^{-4}\) & \(1\times10^{-4}\) \\
+Batch size & 16 & 16 & 16 \\
+Input size & 352 & 352 & 352 \\
+Epochs trained & 19 & 99 & 50 \\
+Encoder init & ImageNet Res2Net-50 & ImageNet PVTv2-B2 & ImageNet EfficientNet-B0 \\
+Seeds & 0, 1, 2 & 0, 1, 2 & 0, 1, 2 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Dataset and Preprocessing}
+The mixed training set has 1{,}450 images: 900 Kvasir-SEG images, named with a letter prefix, and 550 CVC-ClinicDB images, named with a digit prefix. The proposal listed 548 ClinicDB training images and 64 held-out ClinicDB images. The files on disk are 550 and 62, which together are the 612 ClinicDB images, and we use that split. Held-out tests are Kvasir (100), CVC-ClinicDB (62), CVC-300 (60), CVC-ColonDB (380), and ETIS-LaribPolypDB (196). Kvasir and CVC-ClinicDB are the in-domain tests. CVC-300, CVC-ColonDB, and ETIS are unseen under this mixed training.
+
+A second training condition uses only the 900 Kvasir images. The ClinicDB, CVC-300, ColonDB, and ETIS images are then all unseen. This is the cross-dataset check from the proposal, and it matters most on ETIS and CVC-300.
+
+At test time the network still sees a \(352 \times 352\) image. The prediction is resized back to the original mask before scoring. Polyp size is the number of foreground pixels in that original expert mask and the threshold is the median of this area on the 1{,}450 mixed-training masks, which is 20{,}957 pixels, with 725 masks on each side of the cut. An image is classified "small" when its area is at most 20{,}957 and large otherwise. The same boundary is used on every test set, including the Kvasir-only runs.
+
+Small polyps are rare in the sense that a mean can hide them, even though the median split is balanced on the training masks. The first training change, implemented on the U-Net only, draws small-mask images more often. A weighted sampler gives each small image weight 3 and each large image weight 1, with replacement, and each epoch still draws 1{,}450 images. About three quarters of those draws are small. No image is created. This run has been completed for seed 0 while seeds 1 and 2 are not yet trained. The mean-teacher stage [8] and the Monte Carlo Dropout filter [9] are specified and have also not been trained. When they are, the unlabeled frames will be the CVC-ColonDB images, and their masks will not be used as labels. ColonDB would then no longer be an unseen test for that run. Until then it remains a labeled test set.
+
+\subsection{Evaluation Protocol}
+
+For each test image we compute a soft Dice and a soft IoU after a sigmoid and a min--max normalization of the prediction. With a smoothing term of 1,
+\[
+\mathrm{Dice} = \frac{2 \sum p g + 1}{\sum p + \sum g + 1}, \qquad
+\mathrm{IoU} = \frac{\sum p g + 1}{\sum p + \sum g - \sum p g + 1}.
+\]
+The reported mean Dice and mean IoU are the means of these image scores. We also report the weighted \(F_{\beta}\) (\(\beta = 1\)) in the family of the PraNet measure, which gives extra weight to errors near the foreground. On every test set we then report three Dice scores: all images, small images, and large images, using the frozen threshold above. Every trained model is summarized as a mean \(\pm\) standard deviation over seeds 0, 1, and 2. The oversampling run is one seed, so it is reported as a single number.
+
+\section{Preliminary Results}
+\subsection{Baseline Reproduction}
+The proposal treated a Polyp-PVT run as successful if it landed near the published figures, Kvasir mean Dice $0.917$ and CVC-ClinicDB mean Dice $0.937$ [2]. PraNet's published means are the second comparison [1]. Every number below is the mean $\pm$ standard deviation over seeds 0, 1, and 2. The published $\pm$ values in Polyp-PVT are the spread across images, so they are not placed next to our seed spread.
+
+\begin{center}
+\footnotesize
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{Kvasir} & \textbf{ClinicDB} & \textbf{CVC-300} & \textbf{ColonDB} & \textbf{ETIS} \\
+\midrule
+PraNet, published [1] & 0.898 & 0.899 & 0.871 & 0.709 & 0.628 \\
+PraNet, ours & $0.890\pm0.014$ & $0.912\pm0.018$ & $0.882\pm0.031$ & $0.728\pm0.014$ & $0.618\pm0.054$ \\
+Polyp-PVT, published [2] & 0.917 & 0.937 & 0.900 & 0.808 & 0.787 \\
+Polyp-PVT, ours & $0.927\pm0.004$ & $0.940\pm0.001$ & $0.884\pm0.001$ & $0.798\pm0.012$ & $0.774\pm0.013$ \\
+U-Net, ours & $0.903\pm0.002$ & $0.922\pm0.002$ & $0.889\pm0.004$ & $0.749\pm0.007$ & $0.695\pm0.011$ \\
+\bottomrule
+\end{tabular}
+\captionof{table}{Mean Dice after mixed training (900 Kvasir + 550 ClinicDB). Ours is mean $\pm$ std over 3 seeds. PraNet's published CVC-300 entry is the CVC-T number, and Polyp-PVT's is the EndoScene number, both on the 60-image set.}
+\end{center}
+
+On the two in-domain sets the reproductions sit within about one point of the papers, which is inside the 1--2\% target. Polyp-PVT is $0.927$ against $0.917$ on Kvasir and $0.940$ against $0.937$ on ClinicDB. Part of that margin comes from the checkpoint rule where the saved Polyp-PVT and U-Net weights are the epoch with the highest mean on these two sets. PraNet has no such selection, and its Kvasir mean is $0.890$ against $0.898$. The unseen sets are close as well. Polyp-PVT on ETIS is $0.774$ against $0.787$, and on ColonDB $0.798$ against $0.808$. PraNet on ETIS is $0.618$ against $0.628$, and the seed spread there is $\pm0.054$, so that mean is noisy. The U-Net has no published comparison and overall sits between PraNet and Polyp-PVT on ETIS.
+
+The research question is whether that single mean hides a smaller-polyp gap. ETIS is the set where the split is informative with 87 images being small and 109 being large under the threshold of 20{,}957 pixels. On Kvasir the test set is 32 small and 68 large, so the mean is pulled toward the larger polyps. On CVC-300, 57 of 60 images are small, so a large-polyp score there is based on 3 images.
+
+\begin{center}
+\footnotesize
+\begin{tabular}{lccc}
+\toprule
+\textbf{Model} & \textbf{All} & \textbf{Small ($n=87$)} & \textbf{Large ($n=109$)} \\
+\midrule
+Polyp-PVT & $0.774\pm0.013$ & $0.650\pm0.035$ & $0.874\pm0.014$ \\
+PraNet & $0.618\pm0.054$ & $0.417\pm0.061$ & $0.778\pm0.049$ \\
+U-Net & $0.695\pm0.011$ & $0.555\pm0.013$ & $0.806\pm0.015$ \\
+\bottomrule
+\end{tabular}
+\captionof{table}{ETIS mean Dice after mixed training, split by the median area threshold. Mean $\pm$ std over 3 seeds.}
+\end{center}
+
+On ETIS the large-polyp Dice sits well above the small-polyp Dice for every model. PraNet's overall $0.618$ is the average of $0.417$ on the smaller polyps and $0.778$ on the larger ones. Polyp-PVT's overall $0.774$ likewise sits between $0.650$ and $0.874$. The same direction appears on Kvasir, where Polyp-PVT is $0.902\pm0.003$ on the 32 small images and $0.939\pm0.007$ on the 68 large ones, PraNet is $0.837\pm0.033$ and $0.915\pm0.004$, and the U-Net is $0.869\pm0.006$ and $0.919\pm0.006$. The gap is smaller there than on ETIS, however, is not present on every set across different datasets. On ColonDB, PraNet and the U-Net score the small images slightly above the large ones ($0.733\pm0.026$ against $0.714\pm0.023$ for PraNet). The hypothesis from the proposal is therefore clearest on ETIS, which was the set the hypothesis named in particular.
+
+Training on the 900 Kvasir images only, and then testing on ETIS, leaves the same pattern. Small-polyp Dice is $0.634\pm0.027$ for Polyp-PVT, $0.403\pm0.002$ for PraNet, and $0.499\pm0.047$ for the U-Net, against large-polyp Dice of $0.855\pm0.011$, $0.707\pm0.050$, and $0.754\pm0.020$. Removing ClinicDB from training does not close the gap.
+
+The first training change, small-mask oversampling on the U-Net, has one seed. On ETIS that seed moves small-polyp Dice from $0.558$ to $0.587$, while the overall Dice stays near $0.70$ ($0.705$ to $0.703$) and the large-polyp Dice falls from $0.823$ to $0.795$. That is one seed, so it is an early look and not a three-seed result. The mean-teacher stage and the Monte Carlo Dropout filter have not been trained.
+
+\subsection{Qualitative Analysis}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{etis_predictions.png}
+  \caption{Predictions on two ETIS frames. The green outline is the expert mask. The red outline is the 0.5 level of the same normalized prediction map used for soft Dice. The top row is frame 101 (18{,}213 foreground pixels, small). The bottom row is frame 35 (52{,}045 foreground pixels, large). Polyp-PVT is seed 0, PraNet is seed 1, and the U-Net is seed 0: each is the seed whose small-polyp ETIS Dice is closest to that model's three-seed mean. The last column is the same U-Net seed trained with small-mask oversampling. The Dice printed under each panel is for that particular frame only.}
+  \label{fig:qual}
+\end{figure}
+
+\subsection{Discussion}
+
+What the single mean conceals is the ETIS split. A model can report a mean Dice in the range the papers publish and still be much weaker on the smaller polyps than on the larger ones, and PraNet is the most evident case of that since its small-polyp mean is 0.417 against a large-polyp mean of 0.778. Figure~\ref{fig:qual} shows that gap on two frames chosen to sit near those means. On the small frame the three outlines cover the lesion only in part, and on the large frame they follow the expert boundary. The failure that matters for the proposal is therefore the smaller polyps inside a mean that still looks acceptable. Oversampling is the only training change with a number so far. Across the 87 small ETIS images it raises U-Net seed 0 from 0.558 to 0.587, and the large-polyp Dice of that seed falls from 0.823 to 0.795. The jump from 0.463 to 0.784 on frame 101 is one frame, and it is larger than that mean rise. Whether the mean rise holds on the other two seeds, and whether a mean teacher on unlabeled CVC-ColonDB frames can raise it further, is the remaining test of the research question.
+
+\section{Challenges and Adaptations}
+There were a few notable challenges and resulting adaptations so far. Firstly, training was moved from Colab to Queen's Lobot, one RTX A5000, after a full Polyp-PVT run proved too long for a session that had to stay open. Next, the official PraNet loss called binary cross-entropy with an argument that current PyTorch rejects, so the same weighted sum is now taken with \texttt{reduction='none'}. PraNet's public test script also still calls \texttt{scipy.misc.imsave}, which current SciPy has removed. Scoring therefore uses our own mean Dice, mean IoU, and weighted \(F_{\beta}\) script. The released Polyp-PVT code also selects its checkpoint from a \texttt{TestDataset/test} folder that this data release does not contain. The checkpoint we keep, for Polyp-PVT and for the U-Net, is the epoch with the highest mean Dice on held-out Kvasir and CVC-ClinicDB, so those two sets take part in model selection as well as in the reported in-domain score. Finally, the official PraNet and Polyp-PVT loops run epochs 1 through \(N-1\) when the epoch flag is \(N\), so the flags 20 and 100 train 19 and 99 epochs while the U-Net runs its full 50. 
+
+Additionally, two parts of the method were less settled than the proposal read. Firstly, "small" and "large" polpy classification was based a visual judgement. They are now instead a count of foreground pixels in the expert mask, with the threshold fixed at the median of the mixed training set, 20{,}957, and that same cut used on every test set. And secondly, the three training changes were written as one pipeline but was adapted so that each one is now measured on its own before they are combined. At this stage, only the first of them has a number being small-mask oversampling, on the U-Net, for seed 0. The mean-teacher stage and the Monte Carlo Dropout filter are specified and have not been trained. The unlabeled frames for the mean teacher will be the CVC-ColonDB images, and their masks will not be used as labels. It is large on ETIS, smaller and in the same direction on Kvasir, and it is absent on ColonDB for PraNet and the U-Net, where the small images score slightly above the large ones. The hypothesis we are testing is the ETIS gap in particular.
+
+The proposal's week 6 was oversampling, mean-teacher training, and Monte Carlo Dropout together, over three seeds, with the midterm due at the end of that week. What is finished are the three reproductions, the size split, the Kvasir-only cross test, and one oversampling seed. The rest was stopped so the midterm would rest on a completed measurement. A Polyp-PVT seed takes about three hours, so the oversampling trial was run first on the U-Net.
+
+\subsection{Updated Week 7--10 Plan}
+
+\begin{center}
+\begin{tabular}{lp{8cm}l}
+\toprule
+\textbf{Week} & \textbf{Tasks} & \textbf{Responsible} \\
+\midrule
+7 & U-Net oversampling, seeds 1 and 2. If the small-polyp rise holds, repeat oversampling on Polyp-PVT, three seeds. & Faiyaz \\
+8 & Mean teacher on CVC-ColonDB frames, masks unused as labels, measured alone, three seeds. Then Monte Carlo Dropout so unsure teacher pixels are not copied, measured alone. & Faiyaz \\
+9 & If those changes raise small-polyp Dice, the 10\% / 25\% / 50\% label ablation. Uncertainty maps for missed small polyps on ETIS. & Faiyaz, Patrik \\
+10 & Final report, small-versus-large charts, code, and presentation \textbf{(Final due)} & All \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Preliminary Novel Contribution}
+The preliminary finding is the one the proposal set out to test, and it is now a measurement rather than simply a hypothesis. PraNet, Polyp-PVT, and the U-Net can each post a mean Dice in the range the papers publish and still be much weaker on the smaller ETIS polyps than on the larger ones. On ETIS, under the boundary of 20{,}957 foreground pixels, with 87 small images and 109 large images, and as a mean $\pm$ standard deviation over seeds 0, 1, and 2:
+
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Model} & \textbf{All} & \textbf{Small} & \textbf{Large} \\
+\midrule
+Polyp-PVT & $0.774\pm0.013$ & $0.650\pm0.035$ & $0.874\pm0.014$ \\
+PraNet & $0.618\pm0.054$ & $0.417\pm0.061$ & $0.778\pm0.049$ \\
+U-Net & $0.695\pm0.011$ & $0.555\pm0.013$ & $0.806\pm0.015$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+PraNet's published ETIS mean is 0.628 and our reproduction is 0.618, so the run is near the paper, and that acceptable mean is the average of 0.417 and 0.778. Polyp-PVT's published ETIS mean is 0.787 and ours is 0.774, which likewise sits between 0.650 and 0.874. Training on the 900 Kvasir images only leaves the same pattern of small-polyp Dice on ETIS being $0.634\pm0.027$, $0.403\pm0.002$, and $0.499\pm0.047$ for the three models. The papers we reproduce report one mean Dice per dataset. They do not publish this split. The oversampling trial is one U-Net seed and a rise of about three points on the 87 small images, from 0.558 to 0.587, with a drop on the large images. That trial is too early to be the final claim, however, the claim at the midterm mark of the project is that the standard mean overstates readiness on ETIS.
+
+\section{Contribution Declaration}
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Member} & \textbf{Contributions (this period)} & \textbf{\%} \\
+\midrule
+Sidhardh Varma Alluri & Literature review, report writing & 33.33\% \\
+Faiyaz Kazi & Model implementation, experiments & 33.33\% \\
+Patrik Anders Backman & Data pipeline, evaluation code, README & 33.33\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{References}
+
+\begin{enumerate}[label={[\arabic*]},leftmargin=*]
+  \item Fan, D.-P., Ji, G.-P., Zhou, T., Chen, G., Fu, H., Shen, J., and Shao, L. (2020). ``PraNet: Parallel Reverse Attention Network for Polyp Segmentation.'' \textit{MICCAI}. \url{https://arxiv.org/abs/2006.11392}.
+  \item Dong, B., Wang, W., Fan, D.-P., Li, J., Fu, H., and Shao, L. (2021). ``Polyp-PVT: Polyp Segmentation with Pyramid Vision Transformers.'' \url{https://arxiv.org/abs/2108.06932}.
+  \item Zhang, Y., Liu, H., and Hu, Q. (2021). ``TransFuse: Fusing Transformers and CNNs for Medical Image Segmentation.'' \textit{MICCAI}. \url{https://arxiv.org/abs/2102.08005}.
+  \item Kim, T., Lee, H., and Kim, D. (2021). ``UACANet: Uncertainty Augmented Context Attention for Polyp Segmentation.'' \textit{ACM Multimedia}. \url{https://arxiv.org/abs/2107.02368}.
+  \item Manan, M. A., Jinchao, F., Yaqub, M., Ahmed, S., Imran, S. M. A., Chuhan, I. S., and Khan, H. A. (2024). ``Multi-scale and Multi-path Cascaded Convolutional Network for Semantic Segmentation of Colorectal Polyps.'' \textit{Alexandria Engineering Journal}. \url{https://arxiv.org/abs/2412.02443}.
+  \item Ronneberger, O., Fischer, P., and Brox, T. (2015). ``U-Net: Convolutional Networks for Biomedical Image Segmentation.'' \textit{MICCAI}. \url{https://arxiv.org/abs/1505.04597}.
+  \item Tan, M. and Le, Q. V. (2019). ``EfficientNet: Rethinking Model Scaling for Convolutional Neural Networks.'' \textit{ICML}. \url{https://arxiv.org/abs/1905.11946}.
+  \item Tarvainen, A. and Valpola, H. (2017). ``Mean Teachers Are Better Role Models: Weight-Averaged Consistency Targets Improve Semi-Supervised Deep Learning Results.'' \textit{NeurIPS}. \url{https://arxiv.org/abs/1703.01780}.
+  \item Gal, Y. and Ghahramani, Z. (2016). ``Dropout as a Bayesian Approximation: Representing Model Uncertainty in Deep Learning.'' \textit{ICML}. \url{https://arxiv.org/abs/1506.02142}.
+  \item Yu, L., Wang, S., Li, X., Fu, C.-W., and Heng, P.-A. (2019). ``Uncertainty-Aware Self-Ensembling Model for Semi-Supervised 3D Left Atrium Segmentation.'' \textit{MICCAI}. \url{https://arxiv.org/abs/1907.07034}.
+  \item Lou, A., Guan, S., Ko, H., and Loew, M. H. (2022). ``CaraNet: Context Axial Reverse Attention Network for Segmentation of Small Medical Objects.'' \url{https://arxiv.org/abs/2108.07335}.
+  \item Jha, D., Smedsrud, P. H., Riegler, M. A., Halvorsen, P., de Lange, T., Johansen, D., and Johansen, H. D. (2020). ``Kvasir-SEG: A Segmented Polyp Dataset.'' \textit{MMM}. \url{https://arxiv.org/abs/1911.07069}.
+  \item Bernal, J., S\'anchez, F. J., Fern\'andez-Esparrach, G., Gil, D., Rodr\'iguez, C., and Vilari\~no, F. (2015). ``WM-DOVA Maps for Accurate Polyp Highlighting in Colonoscopy: Validation vs. Saliency Maps from Physicians.'' \textit{Computerized Medical Imaging and Graphics}. \url{https://doi.org/10.1016/j.compmedimag.2015.02.007}.
+  \item Silva, J., Histace, A., Romain, O., Dray, X., and Granado, B. (2014). ``Toward Embedded Detection of Polyps in WCE Images for Early Diagnosis of Colorectal Cancer.'' \textit{International Journal of Computer Assisted Radiology and Surgery}. \url{https://doi.org/10.1007/s11548-013-0926-3}.
+  \item V\'azquez, D., Bernal, J., S\'anchez, F. J., Fern\'andez-Esparrach, G., L\'opez, A. M., Romero, A., Drozdzal, M., and Courville, A. (2017). ``A Benchmark for Endoluminal Scene Segmentation of Colonoscopy Images.'' \textit{Journal of Healthcare Engineering}. \url{https://doi.org/10.1155/2017/4037190}.
+  \item Wei, J., Hu, Y., Zhang, R., Li, Z., Zhou, S. K., and Cui, S. (2021). ``Shallow Attention Network for Polyp Segmentation.'' \textit{MICCAI}. \url{https://arxiv.org/abs/2108.00882}.
+  \item Wu, H., Xie, W., Lin, J., and Guo, X. (2023). ``ACL-Net: Semi-supervised Polyp Segmentation via Affinity Contrastive Learning.'' \textit{AAAI}. \url{https://doi.org/10.1609/aaai.v37i3.25382}.
+\end{enumerate}
+
+\end{document}
