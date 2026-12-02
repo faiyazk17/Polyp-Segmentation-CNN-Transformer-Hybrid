@@ -1,0 +1,13 @@
+# U-Net + evaluation stack (Python >= 3.9 recommended)
+# Install: pip install -r requirements.txt
+# PyTorch CUDA wheels: https://pytorch.org/get-started/locally/
+
+torch>=2.0.0
+torchvision>=0.15.0
+segmentation-models-pytorch==0.3.3
+numpy>=1.23.0,<2.0.0
+scipy>=1.10.0
+Pillow>=9.0.0
+matplotlib>=3.7.0
+timm>=0.9.0
+tqdm>=4.65.0

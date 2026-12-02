@@ -198,4 +198,3 @@ dependencies:
       - torchaudio==0.7.2
       - torchvision==0.8.2+cu110
       - typing-extensions==4.13.2
-prefix: /usr/local/envs/polyp-pvt
