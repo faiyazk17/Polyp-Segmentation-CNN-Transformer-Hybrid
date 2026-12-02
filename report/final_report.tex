@@ -69,7 +69,7 @@ $50/50$ Mean Teacher, and $3\times$ small-image loss reweighting. The decision m
 U-Net seed band ($0.541$--$0.566$). C1 is null-to-marginal
 ($0.568\pm0.014$). C2 and in-domain Mean Teacher are negative. C3 recovers only
 partly from C2. Loss reweighting matches baseline. The contribution is a
-controlled negative result with this protocol, rebalancing and naive
+controlled negative result under this protocol: rebalancing and naive
 consistency do not close the ETIS small-polyp gap.
 \end{abstract}
 
@@ -129,7 +129,7 @@ In summary, our contributions are:
 Given a colonoscopy frame $x\in\mathcal{X}$, we learn
 $f_\theta:\mathcal{X}\to[0,1]^{H\times W}$ so that
 $\hat{y}=f_\theta(x)$ matches the expert mask $y\in\{0,1\}^{H\times W}$,
-scored by Dice ($\varepsilon{=}1$). Mean Dice can hide small-polyp failures, so
+scored by Dice [18] ($\varepsilon{=}1$). Mean Dice can hide small-polyp failures, so
 we also report size-split Dice. Polyp area is the foreground pixel count in the
 expert mask, with train-median threshold $T{=}20{,}957$, an image is
 considered small if area $\le T$ and is considered large otherwise. The same $T$ is used
@@ -139,7 +139,7 @@ ETIS small Dice over seeds $\{0,1,2\}$.
 \subsection{Model Architecture}
 PraNet (Res2Net + reverse attention) and Polyp-PVT (pyramid vision Transformer)
 are reproduced as fixed baselines and are not modified. All interventions use
-the same controllable backbone of a U-Net with ImageNet-pretrained EfficientNet-B0
+the same controllable backbone, a U-Net [6,20] with ImageNet-pretrained EfficientNet-B0
 ($\approx 6.25$M parameters, with one Dropout module for MC Dropout), trained at
 $352\times352$. Predictions are resized to native mask resolution at
 evaluation. Figure~\ref{fig:arch} summarizes this backbone and the Mean Teacher
@@ -154,7 +154,7 @@ $w=1+5|\mathrm{AvgPool}_{31}(G)-G|$,
     + \mathcal{L}_{\mathrm{wIoU}}(P,G,w).
   \label{eq:structure}
 \end{equation}
-All U-Net runs use AdamW optimizer (learning rate$\mathrm{}{=}10^{-4}$, weight decay$\mathrm{}{=}10^{-4}$),
+All U-Net runs use the AdamW optimizer (learning rate $10^{-4}$, weight decay $10^{-4}$),
 batch $16$, multi-scale $\{0.75,1.0,1.25\}$, clip $0.5$, and $50$ epochs.
 After each epoch we checkpoint by
 \begin{equation}
@@ -187,7 +187,7 @@ Hypothesis: unlabeled frames improve robustness through consistency between stud
 $f_\theta$ is trained with gradients while the teacher $f_{\theta'}$ tracks EMA
 $\theta'\!\leftarrow\!\alpha\theta'+(1{-}\alpha)\theta$ ($\alpha{=}0.99$).
 Labeled loss uses all $1{,}450$ TrainDataset masks. The unlabeled pool consists of $380$
-CVC-ColonDB unused mask images. Weak flips $(x_s,x_t)$ yield
+CVC-ColonDB images whose masks are never read. Weak flips $(x_s,x_t)$ yield
 $\mathcal{L}_{\mathrm{cons}}
 =\lVert\sigma(f_\theta(x_s))-\sigma(f_{\theta'}(x_t))\rVert_2^2$.
 ColonDB is now a seen domain for C2 and C3. ETIS is still preserved as the out-of-domain target.
@@ -205,8 +205,8 @@ pixels are dropped from $\mathcal{L}_{\mathrm{cons}}$ and everything else coinci
 C2 so any recovery can be attributed to uncertainty filtering alone.
 
 \paragraph{Follow-up A - In-domain Mean Teacher:}
-Hypothesis: [If C2 fails from ColonDB domain shift] C2's drop may be domain mismatch (ColonDB unlabeled vs
-Kvasir/ClinicDB labeled), and not a failure of Mean Teacher as a whole.
+Hypothesis: if C2 fails, its drop may come from domain mismatch (ColonDB unlabeled vs.\
+Kvasir/ClinicDB labeled) rather than a failure of Mean Teacher as a whole.
 Follow-up A therefore replaces C2's unlabeled source while keeping the
 Mean Teacher setup (EMA teacher ($\alpha{=}0.99$), flip-based consistency
 MSE, and the same $\lambda(e)$ ramp). For each seed we randomly partition
@@ -216,9 +216,8 @@ masks and contributes only $\mathcal{L}_{\mathrm{cons}}$. ColonDB is not
 used in training and returns as a held-out test.
 
 \paragraph{Follow-up B - Loss reweighting:}
-Hypothesis: [if C1's sampler change fails], the issue may be
-how often small images appear versus how strongly they pull
-gradients. Follow-up B keeps C1's size rule ($T$) and factor ($3.0$) but updates the mini-batches so they are drawn uniformly (no
+Hypothesis: if C1's sampler change fails, the issue may be
+how strongly small images pull gradients rather than how often they appear. Follow-up B keeps C1's size rule ($T$) and factor ($3.0$) but updates the mini-batches so they are drawn uniformly (no
 \texttt{WeightedRandomSampler}), and each image gets a sample weight
 $s_i\in\{3.0,1.0\}$ inside the loss,
 $\mathcal{L}_{\mathrm{weighted}}
@@ -247,13 +246,15 @@ small/large trade-off under the $3\times$ weight is visible.
 \textbf{Setting} & \textbf{Value} \\
 \midrule
 Train set & Mixed TrainDataset: 900 Kvasir + 550 CVC-ClinicDB ($1{,}450$ images) \\
-Test sets & CVC-300 (60), CVC-ClinicDB (62), Kvasir (100), CVC-ColonDB (380), ETIS (196) \\
+Test sets & CVC-300 [15] (60), CVC-ClinicDB [13] (62), Kvasir [12] (100), CVC-ColonDB (380), ETIS [14] (196) \\
 Size split & Small if polyp area $\le T=20{,}957$ px (train median), otherwise large \\
 ETIS splits & $n_{\mathrm{small}}=87$, $n_{\mathrm{large}}=109$ \\
 Metrics & Dice (all / small / large) with primary decision metric as ETIS small Dice \\
 U-Net optimizer & AdamW ($\mathrm{lr}=1\times10^{-4}$, weight decay $1\times10^{-4}$) \\
 Batch size & Batch $16$, input $352$, multi-scale $\{0.75,1.0,1.25\}$ \\
 Epochs & $50$, checkpoint by $(\mathrm{Dice}_{\mathrm{Kvasir}}+\mathrm{Dice}_{\mathrm{ClinicDB}})/2$ \\
+PraNet & Adam ($\mathrm{lr}=1\times10^{-4}$), batch $16$, $20$ epochs, epoch-19 checkpoint \\
+Polyp-PVT & AdamW ($\mathrm{lr}=1\times10^{-4}$), batch $16$, $100$ epochs, best in-domain checkpoint \\
 Seeds & $0$, $1$, $2$ (independent initializations, CuDNN deterministic) \\
 Hardware & NVIDIA RTX A5000 24\,GB \\
 \bottomrule
@@ -277,30 +278,37 @@ clear margin, and otherwise we report null or negative.
 \toprule
 \textbf{Method} & \textbf{ETIS all} & \textbf{ETIS small} & \textbf{ETIS large} \\
 \midrule
+PraNet (Pub. [1]) & $0.628$ & --- & --- \\
+Polyp-PVT (Pub. [2]) & $0.787$ & --- & --- \\
+\midrule
 PraNet (reprod.) & $0.618\pm0.044$ & $0.417\pm0.049$ & $0.778\pm0.040$ \\
 Polyp-PVT (reprod.) & $\mathbf{0.774\pm0.011}$ & $\mathbf{0.650\pm0.028}$ & $\mathbf{0.874\pm0.012}$ \\
 U-Net (supervised) & $0.695\pm0.009$ & $0.555\pm0.010$ & $0.806\pm0.012$ \\
 U-Net + C1 oversample & $0.698\pm0.005$ & $0.568\pm0.014$ & $0.801\pm0.011$ \\
 \bottomrule
 \end{tabular}
-\caption{Main results on ETIS-LaribPolypDB (mixed-train checkpoints). Mean $\pm$
-std over seeds $\{0,1,2\}$. Bold = best in column. C1 is the only intervention
-within/above the U-Net seed range on small polyps. Full ablations are in
-Table~\ref{tab:ablation}.}
+\caption{Main results on ETIS-LaribPolypDB (mixed-train checkpoints). Published
+rows are single reported means from [1,2], which give no size split (---). Our
+rows are mean $\pm$ std over seeds $\{0,1,2\}$. Bold = best among our runs. C1
+is the only intervention whose small-Dice mean exceeds the U-Net seed range, and
+only by $0.002$. Full ablations are in Table~\ref{tab:ablation}.}
 \label{tab:main}
 \end{table}
-Table~\ref{tab:main} shows three splits of scores that are vital for the entirity of this study and paper. 
-First, every reproduced model has a large small-versus-large gap on ETIS.
+Table~\ref{tab:main} supports three findings. Our reproductions land within
+about one point of the published ETIS means ($0.618$ vs.\ $0.628$ for PraNet,
+$0.774$ vs.\ $0.787$ for Polyp-PVT), so the baselines are faithful. First,
+every reproduced model has a large small-versus-large gap on ETIS.
 PraNet drops from $0.778$ large to $0.417$ small, Polyp-PVT drops from $0.874$ to
 $0.650$, and the U-Net drops from $0.806$ to $0.555$. Mean Dice alone would rank models as
 ``strong'' while the small distinction exposes the clinically hard cases. Secondly,
 Polyp-PVT remains the strongest architecture on ETIS under our protocol. The
 U-Net sits between PraNet and Polyp-PVT and is therefore a useful
-ablation probe ( cheaper runs, same size-split metric). Third, C1 oversampling
+ablation probe (cheaper runs, same size-split metric). Third, C1 oversampling
 is the only intervention that moves ETIS small Dice above the supervised U-Net
-mean ($0.568$ vs.\ $0.555$), but the gain is within seed noise of the baseline
-band ($0.541$--$0.566$ across seeds), so we do not claim a statistically
-meaningful win.
+mean ($0.568$ vs.\ $0.555$). The effect is $+0.013$ Dice, about one seed
+standard deviation, and it is not significant (paired $t$-test over seeds,
+$p{=}0.31$, Welch $p{=}0.36$). The mean sits only $0.002$ above the baseline
+band ($0.541$--$0.566$), so we do not claim a meaningful win.
 
 \begin{table}[h]
 \centering
@@ -328,14 +336,6 @@ $0.634\pm0.022$, PraNet $0.403\pm0.002$, U-Net $0.499\pm0.038$), so the gap is
 not an artifact of the mixed TrainDataset alone.
 
 \subsection{Ablation Study}
-
-\begin{guidancebox}
-\textbf{Guidance.} Ablate each component of your proposed method individually.
-Start from the full model and remove one thing at a time, or start from the
-baseline and add one thing at a time. Each ablation should have a clear
-hypothesis and result.
-\end{guidancebox}
-
 \begin{table}[h]
 \centering
 \small
@@ -364,9 +364,6 @@ Each row changes only the named factor relative to supervised U-Net.}
   baseline mean. C2/C3 and in-domain MT fall below it.}
   \label{fig:ablation-bars}
 \end{figure}
-
-[ANALYSIS: What does Table~\ref{tab:ablation} show about which components
-contribute most? Are the contributions additive? Independent?]
 
 Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation-bars} show that none of the
 planned levers clearly beats supervised U-Net on ETIS small polyps.
@@ -403,11 +400,6 @@ components do not compound into a winning pipeline, and the bottleneck is
 unlikely to be ``not enough small examples'' or ``not enough consistency'' alone.
 
 \subsection{Qualitative Analysis}
-
-[INSERT FIGURE(S) SHOWING REPRESENTATIVE PREDICTIONS. For image tasks: a grid
-of input/output/ground-truth comparisons. For text tasks: example outputs.
-For classification: a confusion matrix or t-SNE plot.]
-
 Figure~\ref{fig:qual} shows one curated ETIS small frame
 (\texttt{101.png}, $18{,}213$~px) and one large frame
 (\texttt{35.png}, $52{,}045$~px). Green = expert outline. Red = prediction.
@@ -481,7 +473,7 @@ na\"ive consistency.
 
 With more time we would (i)~keep all labeled masks and add truly extra unlabeled
 video frames, (ii)~report a share-of-image size cut beside the pixel threshold,
-and (iii)~test whether the same size-split gap shrinks under a stronger     encoder
+and (iii)~test whether the same size-split gap shrinks under a stronger encoder
 (Polyp-PVT) with the same C1/C3 recipes---a comparison we deferred because U-Net
 interventions did not clear the seed-band win rule.
 
@@ -496,22 +488,28 @@ interventions did not clear the seed-band win rule.
   \item Mean Teacher used weak flips only. Stronger augmentation or
         confidence-based SSL [19] was not swept.
   \item Primary decision metric is Dice. IoU / weighted $F_\beta$ were logged in
-        early reproductions but are not the intervention selection criterion.
+        early reproductions (Appendix~\ref{app:full-metrics}) but are not the
+        intervention selection criterion.
+  \item ETIS has only $87$ small images and each arm has three seeds, so
+        statistical power is low. Effects smaller than about one seed standard
+        deviation ($\approx0.01$--$0.02$ Dice) cannot be resolved.
 \end{itemize}
 
 \section{Conclusion}
-
-[CONCISE SUMMARY: what you set out to do, what you found, and one concrete
-future direction for follow-up work.]
-
-We reproduced PraNet, Polyp-PVT, and a compact U-Net, showed a systematic
-small-versus-large Dice gap on ETIS, and ran controlled U-Net ablations
+We set out to test whether a single mean Dice hides small-polyp failure on an
+unseen dataset, and whether training-only changes can fix it. We reproduced
+PraNet and Polyp-PVT within about one point of their published ETIS means and
+added a compact U-Net. Under a frozen size rule, all three show a large ETIS
+gap (U-Net $0.555$ small vs.\ $0.806$ large, Polyp-PVT $0.650$ vs.\ $0.874$),
+while in-domain small Dice stays high. Five controlled U-Net interventions
 (oversampling, ColonDB Mean Teacher, MC Dropout filtering, in-domain Mean
-Teacher, loss reweighting). None clearly beat the supervised U-Net seed band on
-ETIS small polyps. The contribution is a rigorous negative result in that
-rebalancing and na\"ive consistency are insufficient. Future work should target
-domain generalisation and higher-capacity encoders while keeping full
-supervision.
+Teacher, loss reweighting) did not clearly beat the supervised seed band. The
+best arm, C1, reached $0.568$ and was not significant. The contribution is a
+controlled negative result: rebalancing and naive consistency do not close the
+ETIS small-polyp gap, which points to domain generalisation and representation
+rather than sampling. A concrete next step is to keep every labeled mask, add
+truly extra unlabeled colonoscopy video frames, and rerun C1 and C3 on
+Polyp-PVT under the same size-split protocol.
 
 \section{AI Tool Disclosure}
 Cursor was used in helping debug training and evaluation scripts as well as generate report figures (architecture schematic, ablation bars, qualitative grid). All experimental numbers were computed from our runs and cross-checked against \texttt{eval/*.csv}. Hypotheses, protocol choices, and interpretation of results are our own.
@@ -562,13 +560,45 @@ Patrik Anders Backman & Data pipeline, evaluation code, README & 33.33\% \\
 \appendix
 
 \section{Appendix: Additional Results}
+\label{app:full-metrics}
 
-\begin{guidancebox}
-\textbf{Guidance.} Place supplementary tables, figures, and extended ablations
-here. The appendix does not count toward the 6--8 page main body limit.
-\end{guidancebox}
+Table~\ref{tab:full-metrics} gives the full reproduction metrics on all five
+test sets for the mixed-train baselines. Values are mean $\pm$ std over seeds
+$\{0,1,2\}$ from \texttt{eval/week3\_4\_metrics.csv}. Kvasir and CVC-ClinicDB
+are in-domain. CVC-ColonDB, ETIS, and CVC-300 come from unseen centers.
 
-[ADDITIONAL RESULTS, EXTENDED ABLATIONS, IMPLEMENTATION DETAILS.]
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{llccc}
+\toprule
+\textbf{Dataset} & \textbf{Model} & \textbf{mDice} $\uparrow$ & \textbf{mIoU} $\uparrow$ & \textbf{w$F_\beta$} $\uparrow$ \\
+\midrule
+Kvasir & PraNet & $0.890\pm0.011$ & $0.830\pm0.014$ & $0.870\pm0.016$ \\
+ & Polyp-PVT & $\mathbf{0.927\pm0.004}$ & $\mathbf{0.878\pm0.005}$ & $\mathbf{0.916\pm0.004}$ \\
+ & U-Net & $0.903\pm0.002$ & $0.845\pm0.002$ & $0.891\pm0.001$ \\
+\midrule
+CVC-ClinicDB & PraNet & $0.912\pm0.015$ & $0.859\pm0.016$ & $0.903\pm0.015$ \\
+ & Polyp-PVT & $\mathbf{0.940\pm0.001}$ & $\mathbf{0.893\pm0.001}$ & $\mathbf{0.935\pm0.002}$ \\
+ & U-Net & $0.922\pm0.002$ & $0.866\pm0.002$ & $0.913\pm0.002$ \\
+\midrule
+CVC-ColonDB & PraNet & $0.728\pm0.012$ & $0.649\pm0.011$ & $0.708\pm0.013$ \\
+ & Polyp-PVT & $\mathbf{0.798\pm0.010}$ & $\mathbf{0.718\pm0.007}$ & $\mathbf{0.777\pm0.008}$ \\
+ & U-Net & $0.749\pm0.006$ & $0.665\pm0.005$ & $0.724\pm0.008$ \\
+\midrule
+ETIS & PraNet & $0.618\pm0.044$ & $0.548\pm0.045$ & $0.584\pm0.048$ \\
+ & Polyp-PVT & $\mathbf{0.774\pm0.011}$ & $\mathbf{0.696\pm0.009}$ & $\mathbf{0.733\pm0.010}$ \\
+ & U-Net & $0.695\pm0.009$ & $0.615\pm0.013$ & $0.649\pm0.013$ \\
+\midrule
+CVC-300 & PraNet & $0.882\pm0.026$ & $0.809\pm0.030$ & $0.855\pm0.033$ \\
+ & Polyp-PVT & $0.884\pm0.001$ & $0.815\pm0.002$ & $0.860\pm0.002$ \\
+ & U-Net & $\mathbf{0.889\pm0.003}$ & $\mathbf{0.816\pm0.007}$ & $\mathbf{0.862\pm0.008}$ \\
+\bottomrule
+\end{tabular}
+\caption{Full reproduction metrics (mixed TrainDataset, 3 seeds). Bold = best
+per dataset and metric.}
+\label{tab:full-metrics}
+\end{table}
 
 \section{Appendix: Reproducibility Checklist}
 
@@ -584,5 +614,4 @@ Confirm each item before submission:
   \item[$\boxtimes$] All datasets are downloaded programmatically or clearly documented.
   \item[$\boxtimes$] Model checkpoints or inference instructions are included (if model is too large, document how to retrain from scratch).
 \end{itemize}
-
 \end{document}

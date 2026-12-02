@@ -80,13 +80,11 @@ train_pranet() {
     echo "Missing PraNet backbone. Run: bash scripts/download_backbones.sh"
     exit 1
   fi
-  (cd PraNet && python -u MyTrain.py --seed "$seed" --epoch "$((EPOCHS > 20 ? 20 : EPOCHS))" \
+  (cd PraNet && python -u MyTrain.py --seed "$seed" --epoch 20 \
     --train_path ../datasets/TrainDataset \
     --train_save "seed${seed}")
   mkdir -p "PraNet/runs/seed${seed}"
-  cp -f "PraNet/snapshots/seed${seed}/PraNet-19.pth" "PraNet/runs/seed${seed}/PraNet-19.pth" \
-    || cp -f "PraNet/snapshots/seed${seed}/PraNet-$((EPOCHS > 20 ? 19 : EPOCHS - 1)).pth" \
-         "PraNet/runs/seed${seed}/PraNet-19.pth"
+  cp -f "PraNet/snapshots/seed${seed}/PraNet-19.pth" "PraNet/runs/seed${seed}/PraNet-19.pth"
 }
 
 train_polyp_pvt() {
@@ -97,7 +95,7 @@ train_polyp_pvt() {
     exit 1
   fi
   mkdir -p "Polyp-PVT/runs/seed${seed}"
-  (cd Polyp-PVT && python -u Train.py --seed "$seed" --epoch "$((EPOCHS > 50 ? 50 : EPOCHS))" \
+  (cd Polyp-PVT && python -u Train.py --seed "$seed" --epoch 100 \
     --train_path ../datasets/TrainDataset/ \
     --test_path ../datasets/TestDataset/ \
     --train_save "./runs/seed${seed}/")

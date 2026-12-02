@@ -50,9 +50,8 @@ def mean_std(vals):
     if n == 0:
         return float("nan"), float("nan")
     m = sum(vals) / n
-    if n == 1:
-        return m, 0.0
-    var = sum((v - m) ** 2 for v in vals) / (n - 1)
+    # Population std (ddof=0), matching the report tables.
+    var = sum((v - m) ** 2 for v in vals) / n
     return m, var ** 0.5
 
 
